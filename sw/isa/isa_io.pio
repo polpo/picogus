@@ -85,7 +85,7 @@ restart:
     wait 1 gpio IOR_PIN           ; ensure IOR high when PIO starts
 .wrap_target
     wait 0 gpio IOR_PIN           ; IOR falling edge, no sideset to not conflict with other SMs
-    in pins, 10         side 0b00 ; - Read address
+    in pins, 14         side 0b00 ; - Read address, three 0 bits (forced to 0 by INOVER), and DACK
     out X, 32           side 0b00 ; stall until we get condition from handle_ior
     jmp !X restart      side 0b00 ; if we get a 0 condition from handle_ior, it's not an interesting address
     out pins, 8         side 0b01 ; output data to be written, stalling with IOCHRDY low until data is ready
@@ -101,7 +101,7 @@ static inline void ior_program_init(PIO pio, uint sm, uint offset) {
 
     // sm_config_set_out_pins(&c, pin, 1);
     sm_config_set_in_pins(&c, AD0_PIN);
-    sm_config_set_in_shift(&c, false, true, 10);
+    sm_config_set_in_shift(&c, false, true, 14);
 
     // Set the pin direction to input at the PIO
     pio_sm_set_consecutive_pindirs(pio, sm, IOR_PIN, 1, false);
@@ -121,6 +121,12 @@ static inline void ior_program_init(PIO pio, uint sm, uint offset) {
     pio_sm_set_pins_with_mask(pio, sm, 0, 1u << IOCHRDY_PIN);
     pio_sm_set_pins_with_mask(pio, sm, 0, 1u << ADS_PIN);
     pio_sm_set_consecutive_pindirs(pio, sm, IOCHRDY_PIN, 2, true);
+
+    // The 14-bit in reads AD0-AD9 (bits 0-9) and DACK (bit 13). Bits 10-12 are the I2S pins so
+    // set their input override to 0.
+    for (uint pin = AD0_PIN + 10; pin < DACK_PIN; pin++) {
+        gpio_set_inover(pin, GPIO_OVERRIDE_LOW);
+    }
 
     // Load our configuration, and jump to the start of the program
     // pio->input_sync_bypass = ((0x1u << IOR_PIN) | (0x3ffu << AD0_PIN));

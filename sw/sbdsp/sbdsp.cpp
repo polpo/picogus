@@ -53,7 +53,6 @@ extern uint LED_PIN;
 
 static irq_handler_t SBDSP_DMA_isr_pt;
 static dma_inst_t dma_config;
-#define DMA_PIO_SM 2
 
 #define SB_TYPE_SB1         0x1
 #define SB_TYPE_SBPRO1      0x2
@@ -161,6 +160,11 @@ union sample32 {
 };
 
 sbdsp_t sbdsp;
+
+static void sbdsp_dma_read_cancel() {
+    sbdsp.dma_read_pending = false;
+    pio_sm_exec(dma_config.pio, dma_config.sm, pio_encode_set(pio_pins, 0));  // deassert DRQ
+}
 
 // Creative ADPCM decoders. Each sub-sample is decoded as:
 //   delta = magnitude * accumulator + accumulator/2
@@ -417,6 +421,7 @@ static __force_inline void sbdsp_set_dma_interval() {
 // Stop the DMA PIO and discard any in-flight or queued request
 static void sbdsp_dma_cancel() {
     uint32_t irq_state = save_and_disable_interrupts();  // prevent ISR from seeing half-cancelled state
+    if (sbdsp.dma_read_pending) sbdsp_dma_read_cancel();
     sbdsp.dma_enabled = false;
     DMA_Multi_Cancel(&dma_config);
     sbdsp.rs.dma_pending = false;
@@ -444,6 +449,7 @@ static __force_inline void sbdsp_dma_enable(bool resume) {
         PIC_AddEvent(&DSP_ADC_event, sbdsp.dma_interval * (sbdsp.dma_block_size + 1), 0);
         return;
     }
+    if (sbdsp.dma_read_pending) sbdsp_dma_read_cancel();
     // cancel DMA if it's enabled or if we have leftover bytes carried over from odd-length sbpro stereo transfers
     if (!resume && (sbdsp.dma_enabled || sbdsp.rs.dma_pending || (sbdsp.dma_carry && !sbdsp.dma_stereo_sbpro))) {
         sbdsp_dma_cancel();
@@ -946,9 +952,15 @@ void sbdsp_process(void) {
                     sbdsp.current_command = 0;
                     sbdsp.ident_e2[0] += sbdsp.inbox ^ sbdsp.ident_e2[1];
                     sbdsp.ident_e2[1] = (sbdsp.ident_e2[1] >> 2) | (sbdsp.ident_e2[1] << 6);
-                    // ideally it should output this byte via DMA, but we don't support DMA IORs yet
-                    // so stuff to outbox for now
+                    // SB DSP 3.02 also effectively puts this byte in the outbox, so keep doing
+                    // that even though we now support DMA
                     sbdsp_output(sbdsp.ident_e2[0]);
+                    // put the E2 value in the DMA read outbox and raise DRQ
+                    if (!sbdsp.dma_enabled && !sbdsp.rs.dma_pending) {
+                        sbdsp.dma_read_value = sbdsp.ident_e2[0];
+                        sbdsp.dma_read_pending = true;
+                        pio_sm_exec(dma_config.pio, dma_config.sm, pio_encode_set(pio_pins, 1));  // assert DRQ
+                    }
                 }
                 sbdsp.current_command_index++;
             }
@@ -1233,6 +1245,10 @@ static uint32_t DSP_Reset_EventHandler(Bitu val) {
     sbdsp.dac_resume_pending = false;
     memset(&sbdsp.adpcm, 0, sizeof(sbdsp.adpcm));
     sbdsp.rs.ring_head = sbdsp.rs.ring_tail = 0;
+
+    // E2 state restarts on reset (dosbox, dosbox-x, 86box do the same)
+    sbdsp.ident_e2[0] = 0xAA;
+    sbdsp.ident_e2[1] = 0x96;
 
     sbdsp.outbox = 0xAA;
     sbdsp.dav_pc = 1;

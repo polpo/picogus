@@ -32,6 +32,7 @@ SPDX-License-Identifier: MIT
 
 #include <inttypes.h>
 #include <stdbool.h>
+#include "hardware/pio.h"
 
 typedef struct sbdsp_t {
     uint8_t inbox;
@@ -95,6 +96,9 @@ typedef struct sbdsp_t {
 
     uint8_t ident_e2[2];
 
+    volatile bool dma_read_pending;
+    uint8_t dma_read_value;
+
     union {
         struct {
             uint8_t fixTC      : 1;
@@ -133,6 +137,20 @@ typedef struct sbdsp_t {
     bool midi_uart_mode;  // DSP MIDI UART mode (commands 0x34/0x35)
     bool adc_active;      // fake ADC recording in progress (timer-based, no real DMA)
 } sbdsp_t;
+
+#define DMA_PIO_SM 2
+
+// basic DMA read support, currently only used for the single byte DSP command E2, used by
+// CT-VOICE.DRV
+// completes the DMA read and returns the byte to put on the bus
+static __force_inline uint8_t sbdsp_dma_read() {
+    extern sbdsp_t sbdsp;
+    pio_sm_exec(pio0, DMA_PIO_SM, pio_encode_set(pio_pins, 0));  // deassert DRQ
+    sbdsp.dma_read_pending = false;
+    // the DMA read empties the DSP output mailbox (this is what SBPro DSP 3.02 does)
+    sbdsp.dav_pc = 0;
+    return sbdsp.dma_read_value;
+}
 
 void sbdsp_init();
 void sbdsp_process();
