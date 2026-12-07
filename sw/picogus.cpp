@@ -931,7 +931,7 @@ __force_inline void handle_iow(void) {
     if (port == settings.Joy.basePort) {
         pio_sm_put(pio0, IOW_PIO_SM, IO_END);
         // Set times in # of cycles (affected by clkdiv) for each PWM slice to count up and wrap back to 0
-        // TODO better calibrate this
+        // Calibrated to match real game port joystick w/ 100k ohm pots: ~24.2us (45 ticks) + 8 ticks per axis step
         // GUS w/ gravis gamestick -
         //   sbdiag: 322/267 16/18 572/520 
         //   gravutil 34/29 2/2 61/56
@@ -940,10 +940,20 @@ __force_inline void handle_iow(void) {
         //   sbdiag: 256/214 7/6 495/435
         //   gravutil 28/23 1/1 53/47
         //   checkit 355/284 6/5 675/585
-        pwm_set_wrap(0, 2000 + ((uint16_t)joystate_struct.joy1_x << 6));
-        pwm_set_wrap(1, 2000 + ((uint16_t)joystate_struct.joy1_y << 6));
-        pwm_set_wrap(2, 2000 + ((uint16_t)joystate_struct.joy2_x << 6));
-        pwm_set_wrap(3, 2000 + ((uint16_t)joystate_struct.joy2_y << 6));
+
+        // disable the joystick axis PWM slices so setting the wrap takes effect immediately
+        hw_clear_bits(&pwm_hw->en, 0xf);
+        // start counters at 1 (this also resets any counters that haven't wrapped yet)
+        pwm_set_counter(0, 1);
+        pwm_set_counter(1, 1);
+        pwm_set_counter(2, 1);
+        pwm_set_counter(3, 1);
+        pwm_set_wrap(0, 45 + ((uint16_t)joystate_struct.joy1_x << 3));
+        pwm_set_wrap(1, 45 + ((uint16_t)joystate_struct.joy1_y << 3));
+        pwm_set_wrap(2, 45 + ((uint16_t)joystate_struct.joy2_x << 3));
+        pwm_set_wrap(3, 45 + ((uint16_t)joystate_struct.joy2_y << 3));
+        // enable the joystick axis PWM slices
+        hw_set_bits(&pwm_hw->en, 0xf);
         // Convince PWM to run as one-shot by immediately setting wrap to 0. This will take effect once the wrap
         // times set above hit, so after wrapping the counter value will stay at 0 instead of counting again
         pwm_set_wrap(0, 0);
@@ -1212,7 +1222,8 @@ void err_blink(void) {
 
 constexpr uint32_t rp2_clock = RP2_CLOCK_SPEED;
 constexpr float psram_clkdiv = (float)rp2_clock / 200000.0;
-constexpr float pwm_clkdiv = (float)rp2_clock / 22727.27;
+// emulate 100k ohm joystick pots: (100000/255 ohm * 0.011 us/ohm = 4.314 us/step (step has 8 ticks) = 1.8545 MHz)
+constexpr float pwm_clkdiv = (float)rp2_clock / 1854.5;
 constexpr float iow_clkdiv = (float)rp2_clock / 183000.0;
 
 constexpr uint32_t iow_rxempty = 1u << (PIO_FSTAT_RXEMPTY_LSB + IOW_PIO_SM);
