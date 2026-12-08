@@ -752,7 +752,7 @@ static constexpr uint32_t IOR_SET_VALUE = 0x0000ff00u;
 __force_inline void handle_iow(void) {
     uint32_t iow_read = pio_sm_get(pio0, IOW_PIO_SM); //>> 16;
     // printf("%x", iow_read);
-    uint16_t port = (iow_read >> 8) & 0x3FF;
+    uint32_t port = iow_read >> 8;
     // printf("IOW: %x %x\n", port, iow_read & 0xFF);
 #ifdef SOUND_GUS
     if ((port >> 4 | 0x10) == gus_port_test) {
@@ -985,7 +985,7 @@ __force_inline void handle_iow(void) {
         case 0x2:
         case 0x3:
             cms_buffer.cmds[cms_buffer.head++] = {
-                port,
+                (uint16_t)port,
                 (uint8_t)(iow_read & 0xFF)
             };
             break;
@@ -1057,7 +1057,9 @@ __force_inline void handle_iow(void) {
 
 __force_inline void handle_ior(void) {
     uint8_t x;
-    uint16_t port = pio_sm_get(pio0, IOR_PIO_SM) & 0x3FF;
+    // 10-bit address plus bit 13 which is DACK. If DACK is set (we're being read by DMA), this
+    // falls through to the final else in this chain
+    uint32_t port = pio_sm_get(pio0, IOR_PIO_SM);
 #if defined(SOUND_GUS)
     if ((port >> 4 | 0x10) == gus_port_test) {
         // Tell PIO to wait for data
@@ -1197,8 +1199,16 @@ __force_inline void handle_ior(void) {
         pio_sm_put(pio0, IOR_PIO_SM, IO_WAIT);
         pio_sm_put(pio0, IOR_PIO_SM, IOR_SET_VALUE | read_picogus_high());
     } else {
+#if defined(SOUND_SB) && !defined(SOUND_WSS)
+        uint32_t dma_read = port >> 13;  // Bit 13 is if our DACK is asserted, meaning this is a DMA read
+        pio_sm_put(pio0, IOR_PIO_SM, dma_read);
+        if (__builtin_expect(dma_read, 0)) {
+            pio_sm_put(pio0, IOR_PIO_SM, IOR_SET_VALUE | sbdsp_dma_read());
+        }
+#else
         // Reset PIO
         pio_sm_put(pio0, IOR_PIO_SM, IO_END);
+#endif
     }
 }
 
